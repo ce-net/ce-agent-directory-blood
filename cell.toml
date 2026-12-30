@@ -1,0 +1,17 @@
+[cell]
+id = "cell:ce.agent_directory@1.0.0"
+name = "ce-agent-directory-blood"
+license = "MIT OR Apache-2.0"
+engine = "pure-blood-0.0.26"
+protocol = "TRANA-CAP-CONTENT-1.0"
+uris = ["ce://agent-directory"]
+scope = "CE-SCOPE-20"
+required_caps = ["net.scale:app:agent-directory", "net.scale:directory:read", "net.scale:directory:publish"]
+passkey_locks = ["Pay", "SignLegal", "PermanentDelete", "ExternalSend"]
+approve_uri = "ce://approve"
+
+[limits]
+workers = 16
+max_body_bytes = 131072
+max_entries = 512
+loopback_only = true

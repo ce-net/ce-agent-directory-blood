@@ -1,0 +1,170 @@
+namespace ce_agent_directory
+
+priv fn mk_reg(name: str, uri: str, domain: str, desc: str) -> RegisterRequest {
+    RegisterRequest {
+        app_name: name.clone(),
+        ce_uri: uri.clone(),
+        domain: domain.clone(),
+        title: name.clone(),
+        description: desc.clone(),
+        host_node: "debian",
+        required_cap: "net.scale:app:$name",
+        mcp_tool: "ce_open_capability",
+        protocol: PROTOCOL_TAG,
+    }
+}
+
+test "pure ce:// URI and slug validation reject http, loopback, traversal, and control bytes" {
+    assert is_valid_ce_uri("ce://agent-directory")
+    assert is_valid_ce_uri("ce://trana")
+    assert is_valid_ce_uri("ce://trana-labs/items")
+    assert !is_valid_ce_uri("")
+    assert !is_valid_ce_uri("http://127.0.0.1:18892/api/health")
+    assert !is_valid_ce_uri("https://ce-net.com/mcp")
+    assert !is_valid_ce_uri("ce://127.0.0.1:7780/ce/trana")
+    assert !is_valid_ce_uri("ce://localhost/bad")
+    assert !is_valid_ce_uri("ce://trana/../secret")
+    assert !is_valid_ce_uri("ce://trana/%2e%2e/x")
+    assert !is_valid_ce_uri("ce://trana bad")
+    assert is_loopback_router_leak("http://127.0.0.1:7780/ce/agent-directory")
+    assert !is_loopback_router_leak("ce://agent-directory")
+    assert is_safe_slug("agent-directory")
+    assert is_safe_slug("trana-labs")
+    assert !is_safe_slug("bad--slug")
+    assert !is_safe_slug("trailing-")
+    assert !is_safe_slug("UPPER")
+    assert !is_safe_slug("a/../b")
+}
+
+test "10 secret families and 4 passkey-locked actions fail closed" {
+    assert contains_secret_family("sk-proj-abc123")
+    assert contains_secret_family("sk-ant-api03-xyz")
+    assert contains_secret_family("ghp_123456789")
+    assert contains_secret_family("gho_123456789")
+    assert contains_secret_family("AIzaSyFakeKey")
+    assert contains_secret_family("AKIAIOSFODNN7EXAMPLE")
+    assert contains_secret_family("xoxb-123-456")
+    assert contains_secret_family("-----BEGIN PRIVATE KEY-----")
+    assert contains_secret_family("Bearer eyJhbGciOi")
+    assert contains_secret_family("ce_tok_deadbeef")
+    assert !contains_secret_family("Live capability directory routed over ce-scale")
+    assert is_passkey_locked_action("Pay")
+    assert is_passkey_locked_action("SignLegal")
+    assert is_passkey_locked_action("PermanentDelete")
+    assert is_passkey_locked_action("ExternalSend")
+    assert !is_passkey_locked_action("Read")
+}
+
+test "default-deny capability gate enforces missing, expired, revoked, right, and scope" {
+    let now: u64 = 1800000000
+    let st = empty_store(now)
+
+    let missing = authorize_grant(st, .None, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert !missing.ok
+    assert missing.error_code == "MissingGrant"
+    assert missing.status == "401 Unauthorized"
+
+    let expired = parse_cap_header("ceg1|g-exp|bot:demo|ce://demo-cap|directory.publish|1799999999", "", now)
+    let exp_res = authorize_grant(st, expired, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert !exp_res.ok
+    assert exp_res.error_code == "ExpiredGrant"
+
+    let ro = parse_cap_header("net.scale:directory:read", "bot:reader", now)
+    let ro_res = authorize_grant(st, ro, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert !ro_res.ok
+    assert ro_res.error_code == "InsufficientRight"
+
+    let wrong_scope = parse_cap_header("ceg1|g-sc|bot:demo|ce://other-cap|directory.publish|1800003600", "", now)
+    let sc_res = authorize_grant(st, wrong_scope, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert !sc_res.ok
+    assert sc_res.error_code == "ScopeDenied"
+
+    assert revoke_grant_id(mut st, "g-rev")
+    let rev = parse_cap_header("ceg1|g-rev|bot:demo|*|directory.publish|1800003600", "", now)
+    let rev_res = authorize_grant(st, rev, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert !rev_res.ok
+    assert rev_res.error_code == "RevokedGrant"
+
+    let ok_g = parse_cap_header("ceg1|g-ok|bot:demo|*|directory.publish|1800003600", "", now)
+    let ok_res = authorize_grant(st, ok_g, RIGHT_PUBLISH, "ce://demo-cap", now)
+    assert ok_res.ok
+}
+
+test "registration, secret rejection, and live query filtering" {
+    let now: u64 = 1800000000
+    let st = empty_store(now)
+    ensure_self_entry(mut st, "debian", now)
+    let g = parse_cap_header("ceg1|g-pub|bot:dir|*|directory.publish|1800003600", "", now)
+
+    let bad_uri = register_capability(mut st, g, mk_reg("bad-cap", "http://127.0.0.1:7780/ce/bad", "AI & Agents", "leak"), now)
+    assert !bad_uri.ok
+    assert bad_uri.error_code == "InvalidUri"
+
+    let bad_sec = register_capability(mut st, g, mk_reg("sec-cap", "ce://sec-cap", "AI & Agents", "key sk-proj-123456"), now)
+    assert !bad_sec.ok
+    assert bad_sec.error_code == "SecretDetected"
+
+    let ok1 = register_capability(mut st, g, mk_reg("trana-demo", "ce://trana-demo", "Trana & Social", "Voting and governance demo"), now)
+    assert ok1.ok
+    let ok2 = register_capability(mut st, g, mk_reg("maps-demo", "ce://maps-demo", "Maps, Twins & CAD", "Spatial twin provider"), now)
+    assert ok2.ok
+    assert st.entries.len() == 3
+
+    let by_q = filter_entries(st.entries, "voting", "", "", false)
+    assert by_q.len() == 1
+    assert by_q[0].app_name == "trana-demo"
+
+    let by_dom = filter_entries(st.entries, "", "Maps", "", true)
+    assert by_dom.len() == 1
+    assert by_dom[0].app_name == "maps-demo"
+}
+
+test "HTTP dispatcher serves manifest, catalog, MCP schemas, filters, and fails closed" {
+    let now: u64 = 1800000000
+    let st = empty_store(now)
+    ensure_self_entry(mut st, "debian", now)
+    let html = "<!doctype html><html><body>ce://agent-directory</body></html>"
+
+    let (w_idx, _) = dispatch_http_pure("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_idx = w_idx.to_str() catch { std.Malformed { .. } => "" }
+    assert s_idx.contains("200 OK")
+    assert s_idx.contains("ce://agent-directory")
+
+    let (w_man, _) = dispatch_http_pure("GET /.well-known/ce-capability.json HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_man = w_man.to_str() catch { std.Malformed { .. } => "" }
+    assert s_man.contains("TRANA-CAP-CONTENT-1.0")
+    assert s_man.contains("trana.content.provider@1")
+
+    let (w_mcp, _) = dispatch_http_pure("GET /api/agents/mcp-tools HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_mcp = w_mcp.to_str() catch { std.Malformed { .. } => "" }
+    assert s_mcp.contains("trana_vote_cast")
+    assert s_mcp.contains("inputSchema")
+    assert s_mcp.contains("ExternalSend")
+
+    let (w_deny, _) = dispatch_http_pure("GET /api/verify-deny HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_deny = w_deny.to_str() catch { std.Malformed { .. } => "" }
+    assert s_deny.contains("401 Unauthorized")
+    assert s_deny.contains("MissingGrant")
+
+    let (w_trav, _) = dispatch_http_pure("GET /../../etc/passwd HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_trav = w_trav.to_str() catch { std.Malformed { .. } => "" }
+    assert s_trav.contains("403 Forbidden")
+
+    let reg_body = "{\"app_name\":\"vote-helper\",\"ce_uri\":\"ce://vote-helper\",\"domain\":\"Governance & Auth\",\"title\":\"Vote Helper\",\"description\":\"Reasons-first helper\"}"
+    let anon_post = "POST /api/agents/capabilities/register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${reg_body.len()}\r\n\r\n$reg_body"
+    let (w_anon, dirty_anon) = dispatch_http_pure(anon_post, mut st, "debian", html, now)
+    let s_anon = w_anon.to_str() catch { std.Malformed { .. } => "" }
+    assert s_anon.contains("401 Unauthorized")
+    assert !dirty_anon
+
+    let auth_post = "POST /api/agents/capabilities/register HTTP/1.1\r\nHost: localhost\r\nX-CE-Cap: net.scale:directory:publish\r\nX-CE-Subject: bot:test\r\nContent-Type: application/json\r\nContent-Length: ${reg_body.len()}\r\n\r\n$reg_body"
+    let (w_auth, dirty_auth) = dispatch_http_pure(auth_post, mut st, "debian", html, now)
+    let s_auth = w_auth.to_str() catch { std.Malformed { .. } => "" }
+    assert s_auth.contains("200 OK")
+    assert s_auth.contains("vote-helper")
+    assert dirty_auth
+
+    let (w_flt, _) = dispatch_http_pure("GET /api/agents/capabilities?q=vote-helper HTTP/1.1\r\nHost: localhost\r\n\r\n", mut st, "debian", html, now)
+    let s_flt = w_flt.to_str() catch { std.Malformed { .. } => "" }
+    assert s_flt.contains("\"filtered_count\":1")
+}

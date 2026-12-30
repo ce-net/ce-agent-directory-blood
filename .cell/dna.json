@@ -1,0 +1,46 @@
+{
+  "cell_id": "cell:ce.agent_directory@1.0.0",
+  "name": "ce-agent-directory-blood",
+  "license": "MIT OR Apache-2.0",
+  "engine": "pure-blood-0.0.26",
+  "protocol": "TRANA-CAP-CONTENT-1.0",
+  "kind": "trana.content.provider@1",
+  "uri": "ce://agent-directory",
+  "scope": "CE-SCOPE-20",
+  "description": "Live AI-agent capability, MCP JSON-Schema tool catalog, and TRANA-CAP-CONTENT-1.0 discovery directory across the CE-Net mesh.",
+  "required_caps": [
+    "net.scale:app:agent-directory",
+    "net.scale:directory:read",
+    "net.scale:directory:publish",
+    "net.scale:directory:admin"
+  ],
+  "rights": [
+    "Right.DirectoryRead",
+    "Right.DirectoryPublish",
+    "Right.DirectoryAdmin"
+  ],
+  "passkey_locks": [
+    "Pay",
+    "SignLegal",
+    "PermanentDelete",
+    "ExternalSend"
+  ],
+  "approve_uri": "ce://approve",
+  "operations": [
+    { "name": "GetCapabilityManifest", "method": "GET", "path": "/.well-known/ce-capability.json", "auth": "mesh-tunnel" },
+    { "name": "GetHealth", "method": "GET", "path": "/api/health", "auth": "mesh-tunnel" },
+    { "name": "GetTranaCatalog", "method": "GET", "path": "/api/trana/catalog", "auth": "mesh-tunnel" },
+    { "name": "ListCapabilities", "method": "GET", "path": "/api/agents/capabilities", "auth": "mesh-tunnel", "right": "Right.DirectoryRead" },
+    { "name": "ListMcpTools", "method": "GET", "path": "/api/agents/mcp-tools", "auth": "mesh-tunnel", "right": "Right.DirectoryRead" },
+    { "name": "RegisterCapability", "method": "POST", "path": "/api/agents/capabilities/register", "auth": "required", "right": "Right.DirectoryPublish" },
+    { "name": "RevokeGrant", "method": "POST", "path": "/api/agents/revoke", "auth": "required", "right": "Right.DirectoryAdmin" },
+    { "name": "VerifyDeny", "method": "GET", "path": "/api/verify-deny", "auth": "fail-closed-probe", "right": "Right.DirectoryPublish" }
+  ],
+  "limits": {
+    "workers": 16,
+    "max_body_bytes": 131072,
+    "max_entries": 512,
+    "loopback_only": true,
+    "loopback_leaks_allowed": false
+  }
+}

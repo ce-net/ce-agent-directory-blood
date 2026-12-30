@@ -1,0 +1,6 @@
+Package {
+    name: "ce_agent_directory"
+    version: "1.0.0"
+    entry: "ce_agent_directory.main"
+    caps: [.Fs, .Net, .Env, .Stdio, .Clock, .Scheduler]
+}

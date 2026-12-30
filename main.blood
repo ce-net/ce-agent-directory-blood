@@ -1,0 +1,105 @@
+namespace ce_agent_directory
+
+priv fn emit(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("ce-agent-directory-blood: stdout write error")
+    }
+}
+
+priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(v) => if !v.trim().is_empty() { v.trim() } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let home_dir = env_or("HOME", ".")
+        let host = env_or("CE_DIR_HOST", "127.0.0.1")
+        let port_str = env_or("CE_DIR_PORT", "18892")
+        let host_node = env_or("CE_NODE_NAME", "debian")
+        let catalog_file = env_or("CE_DIR_CATALOG_FILE", std.path.join(home_dir, ".local/state/ce-agent-directory/catalog.json"))
+        let web_dir = env_or("CE_DIR_WEB_DIR", std.path.join(home_dir, "dev/ce-agent-directory-blood/web"))
+
+        let op = if !args.is_empty() { args[0].clone() } else { "serve" }
+        if op == "--help" || op == "-h" || op == "help" {
+            emit("usage: ce-agent-directory-blood <serve|health|manifest|catalog|mcp-tools|check-uri> [--host 127.0.0.1] [--port 18892] [--node NAME] [--catalog-file PATH] [--web-dir PATH]\n")
+            return 0
+        }
+        if op == "manifest" {
+            emit("${capability_manifest_json(host_node)}\n")
+            return 0
+        }
+        if op == "health" {
+            let now_s = now_unix_s()
+            let st = load_catalog_from_disk(catalog_file, host_node, now_s)
+            emit("${health_json(st, host_node, now_s)}\n")
+            return 0
+        }
+        if op == "catalog" {
+            let now_s = now_unix_s()
+            let st = load_catalog_from_disk(catalog_file, host_node, now_s)
+            emit("${trana_catalog_json(st, host_node)}\n")
+            return 0
+        }
+        if op == "mcp-tools" {
+            emit("${mcp_tools_json(host_node)}\n")
+            return 0
+        }
+        if op == "check-uri" {
+            let target = if args.len() > 1 { args[1].clone() } else { "" }
+            if is_valid_ce_uri(target) && !contains_secret_family(target) {
+                emit("{\"ok\":true,\"valid\":true,\"uri\":\"$target\"}\n")
+                return 0
+            }
+            emit("{\"ok\":false,\"valid\":false,\"error\":\"InvalidUri\"}\n")
+            return 2
+        }
+
+        let i: u64 = if op == "serve" { 1 } else { 0 }
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--host" && i + 1 < args.len() {
+                host = args[i + 1].clone()
+                i += 2
+            } else if arg == "--port" && i + 1 < args.len() {
+                port_str = args[i + 1].clone()
+                i += 2
+            } else if arg == "--node" && i + 1 < args.len() {
+                host_node = args[i + 1].clone()
+                i += 2
+            } else if arg == "--catalog-file" && i + 1 < args.len() {
+                catalog_file = args[i + 1].clone()
+                i += 2
+            } else if arg == "--web-dir" && i + 1 < args.len() {
+                web_dir = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+
+        if !is_loopback_host(host) {
+            std.sys.Stdio.eprintln("ce-agent-directory-blood: refused non-loopback host '$host' (fail-closed loopback-only)")
+            return 2
+        }
+
+        let port_u64 = std.num.parse_u64(port_str) catch {
+            std.Malformed { .. } => 18892,
+            std.Overflow { .. } => 18892,
+        }
+        let port = if port_u64 == 0 || port_u64 > 65535 { 18892u16 } else { port_u64.to_u16() }
+
+        let cfg = ServerConfig {
+            host_node: move host_node,
+            catalog_file: move catalog_file,
+            web_dir: move web_dir,
+        }
+
+        provide { std.tasks.PoolTasks } {
+            return serve_http(port, cfg)
+        }
+    }
+}

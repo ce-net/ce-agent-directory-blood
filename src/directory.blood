@@ -1,0 +1,907 @@
+namespace ce_agent_directory
+
+pub const CELL_ID: str = "cell:ce.agent_directory@1.0.0"
+pub const SERVICE_NAME: str = "ce-agent-directory-blood"
+pub const PROTOCOL_TAG: str = "TRANA-CAP-CONTENT-1.0"
+pub const ENGINE_TAG: str = "pure-blood-0.0.26"
+pub const SERVER_VERSION: str = "1.0.0"
+pub const LICENSE_SPDX: str = "MIT OR Apache-2.0"
+pub const WORKER_COUNT: u64 = 16
+pub const MAX_BODY_BYTES: u64 = 131072
+pub const MAX_ENTRIES: u64 = 512
+pub const MAX_URI_BYTES: u64 = 256
+pub const MAX_TEXT_BYTES: u64 = 512
+
+pub const RIGHT_READ: str = "directory.read"
+pub const RIGHT_PUBLISH: str = "directory.publish"
+pub const RIGHT_ADMIN: str = "directory.admin"
+
+@derive(std.Json)
+pub struct CapEntry {
+    pub app_name: str
+    pub ce_uri: str
+    pub fqdn: str
+    pub domain: str
+    pub title: str
+    pub description: str
+    pub host_node: str
+    pub required_cap: str
+    pub healthy: bool
+    pub rtt_ms_x100: u64
+    pub mcp_tool: str
+    pub cli_snippet: str
+    pub passkey_locks: Vec<str>
+    pub aliases: Vec<str>
+    pub protocol: str
+    pub updated_at: u64
+}
+
+@derive(std.Json)
+pub struct PersistedCatalog {
+    pub schema: str
+    pub protocol: str
+    pub updated_at_s: u64
+    pub mesh_nodes: u64
+    pub entries: Vec<CapEntry>
+    pub revoked_grants: Vec<str>
+}
+
+pub struct RegisterRequest {
+    pub app_name: str
+    pub ce_uri: str
+    pub domain: str
+    pub title: str
+    pub description: str
+    pub host_node: str
+    pub required_cap: str
+    pub mcp_tool: str
+    pub protocol: str
+}
+
+pub struct DirGrant {
+    pub grant_id: str
+    pub subject: str
+    pub app_scope: str
+    pub rights: Vec<str>
+    pub expires_at_s: u64
+    pub revoked: bool
+}
+
+pub struct DirectoryStore {
+    pub entries: Vec<CapEntry>
+    pub revoked_grants: Vec<str>
+    pub updated_at_s: u64
+    pub mesh_nodes: u64
+    pub total_queries: u64
+    pub total_registered: u64
+    pub total_denied: u64
+}
+
+pub struct AuthDecision {
+    pub ok: bool
+    pub status: str
+    pub error_code: str
+    pub detail: str
+    pub subject: str
+}
+
+pub struct OpOutcome {
+    pub ok: bool
+    pub status: str
+    pub error_code: str
+    pub detail: str
+    pub entry: Option<CapEntry>
+}
+
+pub fn empty_store(now_s: u64) -> DirectoryStore {
+    DirectoryStore {
+        entries: [],
+        revoked_grants: [],
+        updated_at_s: now_s,
+        mesh_nodes: 4,
+        total_queries: 0,
+        total_registered: 0,
+        total_denied: 0,
+    }
+}
+
+// -----------------------------------------------------------------------------
+// String, Time, Encoding & Hashing Helpers
+// -----------------------------------------------------------------------------
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    let n = needle.trim()
+    if n.is_empty() {
+        return true
+    }
+    ascii_lower(haystack).contains(ascii_lower(n))
+}
+
+priv fn is_alnum_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+pub fn is_safe_slug(raw: str) -> bool {
+    let s = raw.trim()
+    if s.len() < 2 || s.len() > 64 {
+        return false
+    }
+    if s.contains("..") || s.contains("--") || s.ends_with("-") {
+        return false
+    }
+    if !is_alnum_byte(s.byte(0)) {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(max_bytes)
+    s[0..cut].clone()
+}
+
+pub fn now_unix_s() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0 {
+        return 1798588900
+    }
+    (ts.ns / 1000000000).to_u64()
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+pub fn blake3_hex(s: str, num_bytes: u64) -> str {
+    let raw = std.bytes.of_str(s)
+    let digest = std.hash.blake3(raw.view_of())
+    let limit = if num_bytes > 32 { 32 } else { num_bytes }
+    let out = std.bytes.Bytes.with_capacity(limit * 2)
+    for i in 0..limit {
+        let b = digest[i]
+        out.push_byte(hex_nibble(b >> 4))
+        out.push_byte(hex_nibble(b & 15))
+    }
+    out.to_str() catch { std.Malformed { .. } => "000000000000" }
+}
+
+pub fn push_json_quoted(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(34)
+}
+
+pub fn push_json_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {
+    out.push_byte(91)
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(44) }
+        push_json_quoted(mut out, items[i])
+    }
+    out.push_byte(93)
+}
+
+pub fn push_rtt_ms(mut out: std.bytes.Bytes, rtt_x100: u64) {
+    if rtt_x100 == 0 {
+        out.push_str("null")
+        return
+    }
+    let whole = rtt_x100 / 100
+    let frac = rtt_x100 % 100
+    out.push_u64(whole)
+    out.push_byte(46)
+    if frac < 10 {
+        out.push_byte(48)
+    }
+    out.push_u64(frac)
+}
+
+pub fn html_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 38 {
+            out.push_str("&amp;")
+        } else if b == 60 {
+            out.push_str("&lt;")
+        } else if b == 62 {
+            out.push_str("&gt;")
+        } else if b == 34 {
+            out.push_str("&quot;")
+        } else if b == 39 {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "[encoding_error]" }
+}
+
+// -----------------------------------------------------------------------------
+// Fail-Closed Security Guards (CE-SCOPE-20, Pure ce://, 10 Secret Families)
+// -----------------------------------------------------------------------------
+
+pub fn is_loopback_host(host: str) -> bool {
+    let h = ascii_lower(host.trim())
+    h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+pub fn is_loopback_router_leak(raw: str) -> bool {
+    let low = ascii_lower(raw.trim())
+    low.contains("127.0.0.1:7780")
+        || low.contains("localhost:7780")
+        || low.contains("[::1]:7780")
+        || low.starts_with("ce://web/127.0.0.1")
+        || low.starts_with("ce://web/localhost")
+}
+
+pub fn is_valid_ce_uri(raw: str) -> bool {
+    let s = raw.trim()
+    if s.len() < 6 || s.len() > MAX_URI_BYTES {
+        return false
+    }
+    let low = ascii_lower(s)
+    if !low.starts_with("ce://") {
+        return false
+    }
+    if low.contains("127.0.0.1")
+        || low.contains("localhost")
+        || low.contains("[::1]")
+        || low.contains(":7780")
+        || low.contains("..")
+        || low.contains("%2e")
+        || low.contains("%2f")
+        || low.contains("%5c")
+        || low.contains("http://")
+        || low.contains("https://")
+    {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32 || b == 92 || b == 127 {
+            return false
+        }
+    }
+    is_alnum_byte(s.byte(5))
+}
+
+pub fn contains_secret_family(raw: str) -> bool {
+    let low = ascii_lower(raw)
+    if raw.contains("sk-proj-")
+        || raw.contains("sk-ant-")
+        || raw.contains("ghp_")
+        || raw.contains("gho_")
+        || raw.contains("github_pat_")
+        || raw.contains("glpat-")
+        || raw.contains("AIza")
+        || raw.contains("AKIA")
+        || raw.contains("xoxb-")
+        || raw.contains("xoxp-")
+        || raw.contains("-----BEGIN ")
+        || raw.contains("Bearer eyJ")
+        || raw.contains("ce_tok_")
+    {
+        return true
+    }
+    low.contains("aws_secret_access_key")
+        || low.contains("private_key")
+        || low.contains("password=")
+        || low.contains("api_key=")
+        || low.contains("secret_key=")
+}
+
+pub fn is_passkey_locked_action(text: str) -> bool {
+    let low = ascii_lower(text.trim())
+    low == "pay"
+        || low == "signlegal"
+        || low == "permanentdelete"
+        || low == "externalsend"
+}
+
+pub fn is_safe_rel_path(rel: str) -> bool {
+    if rel.is_empty() || rel.starts_with("/") || rel.starts_with("\\") {
+        return false
+    }
+    let low = ascii_lower(rel)
+    if rel.contains("..") || low.contains("%2e") || low.contains("%5c") || rel.contains("\\") {
+        return false
+    }
+    true
+}
+
+// -----------------------------------------------------------------------------
+// Default-Deny Capability Authorization
+// -----------------------------------------------------------------------------
+
+pub fn parse_cap_header(hdr_cap: str, hdr_subject: str, now_s: u64) -> Option<DirGrant> {
+    let raw = hdr_cap.trim()
+    if raw.is_empty() {
+        return .None
+    }
+    if raw.starts_with("ceg1|") {
+        let parts = raw.split("|")
+        if parts.len() < 6 {
+            return .None
+        }
+        let gid = parts[1].trim()
+        let subj = parts[2].trim()
+        let scope = parts[3].trim()
+        let rights_csv = parts[4].trim()
+        let exp_s = std.num.parse_u64(parts[5].trim()) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        let rights: Vec<str> = []
+        for r in rights_csv.split(",") {
+            let rt = r.trim()
+            if !rt.is_empty() {
+                rights.push(rt)
+            }
+        }
+        if gid.is_empty() || subj.is_empty() || rights.is_empty() {
+            return .None
+        }
+        return .Some(DirGrant {
+            grant_id: gid,
+            subject: subj,
+            app_scope: scope,
+            rights: move rights,
+            expires_at_s: exp_s,
+            revoked: false,
+        })
+    }
+    if raw.starts_with("net.scale:") {
+        let rights: Vec<str> = []
+        if raw == "net.scale:*" || raw == "net.scale:directory:*" || raw == "net.scale:directory:admin" {
+            rights.push(RIGHT_READ.clone())
+            rights.push(RIGHT_PUBLISH.clone())
+            rights.push(RIGHT_ADMIN.clone())
+        } else if raw == "net.scale:directory:publish" {
+            rights.push(RIGHT_READ.clone())
+            rights.push(RIGHT_PUBLISH.clone())
+        } else if raw == "net.scale:directory:read" || raw == "net.scale:app:agent-directory" {
+            rights.push(RIGHT_READ.clone())
+        } else {
+            return .None
+        }
+        let subj = if !hdr_subject.trim().is_empty() { hdr_subject.trim() } else { "mesh:peer" }
+        return .Some(DirGrant {
+            grant_id: "g-${blake3_hex(raw, 6)}",
+            subject: subj,
+            app_scope: "ce://agent-directory",
+            rights: move rights,
+            expires_at_s: now_s + 3600,
+            revoked: false,
+        })
+    }
+    .None
+}
+
+priv fn is_grant_revoked(st: DirectoryStore, grant_id: str) -> bool {
+    for r in st.revoked_grants {
+        if r == grant_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_right(rights: Vec<str>, needed: str) -> bool {
+    for r in rights {
+        if r == needed || r == "*" || r == "directory.*" || r == RIGHT_ADMIN {
+            return true
+        }
+    }
+    false
+}
+
+priv fn scope_allows(scope: str, target_uri: str) -> bool {
+    let sc = scope.trim()
+    if sc == "*" || sc == "ce://*" || sc == "ce://agent-directory" {
+        return true
+    }
+    if target_uri.trim().is_empty() {
+        return true
+    }
+    sc == target_uri.trim()
+}
+
+pub fn authorize_grant(
+    st: DirectoryStore,
+    grant_opt: Option<DirGrant>,
+    needed_right: str,
+    target_uri: str,
+    now_s: u64,
+) -> AuthDecision {
+    match grant_opt {
+        .None => AuthDecision {
+            ok: false,
+            status: "401 Unauthorized",
+            error_code: "MissingGrant",
+            detail: "Valid X-CE-Cap grant required (default-deny CE-SCOPE-20)",
+            subject: "",
+        },
+        .Some(g) => {
+            if g.revoked || is_grant_revoked(st, g.grant_id) {
+                return AuthDecision {
+                    ok: false,
+                    status: "403 Forbidden",
+                    error_code: "RevokedGrant",
+                    detail: "Capability grant has been revoked",
+                    subject: g.subject.clone(),
+                }
+            }
+            if now_s >= g.expires_at_s {
+                return AuthDecision {
+                    ok: false,
+                    status: "403 Forbidden",
+                    error_code: "ExpiredGrant",
+                    detail: "Capability grant has expired",
+                    subject: g.subject.clone(),
+                }
+            }
+            if !has_right(g.rights, needed_right) {
+                return AuthDecision {
+                    ok: false,
+                    status: "403 Forbidden",
+                    error_code: "InsufficientRight",
+                    detail: "Grant lacks required right '$needed_right'",
+                    subject: g.subject.clone(),
+                }
+            }
+            if !scope_allows(g.app_scope, target_uri) {
+                return AuthDecision {
+                    ok: false,
+                    status: "403 Forbidden",
+                    error_code: "ScopeDenied",
+                    detail: "Grant scope '${g.app_scope}' does not cover '$target_uri'",
+                    subject: g.subject.clone(),
+                }
+            }
+            AuthDecision {
+                ok: true,
+                status: "200 OK",
+                error_code: "",
+                detail: "",
+                subject: g.subject.clone(),
+            }
+        },
+    }
+}
+
+pub fn revoke_grant_id(mut st: DirectoryStore, grant_id: str) -> bool {
+    let gid = grant_id.trim()
+    if gid.is_empty() {
+        return false
+    }
+    for existing in st.revoked_grants {
+        if existing == gid {
+            return false
+        }
+    }
+    st.revoked_grants.push(gid)
+    true
+}
+
+// -----------------------------------------------------------------------------
+// Registration, Self-Entry & Filtering
+// -----------------------------------------------------------------------------
+
+pub fn self_entry(host_node: str, now_s: u64) -> CapEntry {
+    CapEntry {
+        app_name: "agent-directory",
+        ce_uri: "ce://agent-directory",
+        fqdn: "agent-directory.mesh.ce",
+        domain: "AI & Agents",
+        title: "Agent Capability Directory",
+        description: "Live machine-readable registry of every ce:// capability, MCP JSON-Schema tool, passkey-lock badge, and TRANA-CAP-CONTENT-1.0 provider.",
+        host_node: host_node.clone(),
+        required_cap: "net.scale:app:agent-directory",
+        healthy: true,
+        rtt_ms_x100: 100,
+        mcp_tool: "ce_discover_capabilities",
+        cli_snippet: "ce-open ce://agent-directory",
+        passkey_locks: [],
+        aliases: ["directory.ce", "agents.ce"],
+        protocol: PROTOCOL_TAG,
+        updated_at: now_s,
+    }
+}
+
+pub fn ensure_self_entry(mut st: DirectoryStore, host_node: str, now_s: u64) {
+    for e in st.entries {
+        if e.app_name == "agent-directory" {
+            return
+        }
+    }
+    st.entries.push(self_entry(host_node, now_s))
+}
+
+pub fn register_capability(
+    mut st: DirectoryStore,
+    grant_opt: Option<DirGrant>,
+    req: RegisterRequest,
+    now_s: u64,
+) -> OpOutcome {
+    let auth = authorize_grant(st, grant_opt, RIGHT_PUBLISH, req.ce_uri, now_s)
+    if !auth.ok {
+        st.total_denied += 1
+        return OpOutcome {
+            ok: false,
+            status: auth.status,
+            error_code: auth.error_code,
+            detail: auth.detail,
+            entry: .None,
+        }
+    }
+    let slug = req.app_name.trim()
+    if !is_safe_slug(slug) {
+        st.total_denied += 1
+        return OpOutcome {
+            ok: false,
+            status: "400 Bad Request",
+            error_code: "InvalidSlug",
+            detail: "app_name must match ^[a-z0-9][a-z0-9-]{1,63}$ without '--' or trailing '-'",
+            entry: .None,
+        }
+    }
+    if is_loopback_router_leak(req.ce_uri) || !is_valid_ce_uri(req.ce_uri) {
+        st.total_denied += 1
+        return OpOutcome {
+            ok: false,
+            status: "400 Bad Request",
+            error_code: "InvalidUri",
+            detail: "ce_uri must be a pure native ce://<slug> URI (no http/https, loopback, or traversal)",
+            entry: .None,
+        }
+    }
+    if contains_secret_family(req.title) || contains_secret_family(req.description) || contains_secret_family(req.ce_uri) || contains_secret_family(req.required_cap) {
+        st.total_denied += 1
+        return OpOutcome {
+            ok: false,
+            status: "400 Bad Request",
+            error_code: "SecretDetected",
+            detail: "Fail-closed secret scanner rejected credential-like content",
+            entry: .None,
+        }
+    }
+    if st.entries.len() >= MAX_ENTRIES {
+        return OpOutcome {
+            ok: false,
+            status: "429 Too Many Requests",
+            error_code: "RegistryFull",
+            detail: "Directory reached MAX_ENTRIES limit",
+            entry: .None,
+        }
+    }
+    let entry = CapEntry {
+        app_name: slug.clone(),
+        ce_uri: req.ce_uri.trim(),
+        fqdn: "$slug.mesh.ce",
+        domain: if !req.domain.trim().is_empty() { truncate_utf8(req.domain.trim(), 64) } else { "Tools & Apps" },
+        title: if !req.title.trim().is_empty() { truncate_utf8(req.title.trim(), 120) } else { slug.clone() },
+        description: truncate_utf8(req.description.trim(), MAX_TEXT_BYTES),
+        host_node: if !req.host_node.trim().is_empty() { truncate_utf8(req.host_node.trim(), 64) } else { "debian" },
+        required_cap: if !req.required_cap.trim().is_empty() { req.required_cap.trim() } else { "net.scale:app:$slug" },
+        healthy: true,
+        rtt_ms_x100: 0,
+        mcp_tool: if !req.mcp_tool.trim().is_empty() { req.mcp_tool.trim() } else { "ce_open_capability" },
+        cli_snippet: "ce-open ${req.ce_uri.trim()}",
+        passkey_locks: [],
+        aliases: [],
+        protocol: if !req.protocol.trim().is_empty() { req.protocol.trim() } else { PROTOCOL_TAG },
+        updated_at: now_s,
+    }
+    let replaced = false
+    for i in 0..st.entries.len() {
+        if st.entries[i].app_name == slug {
+            st.entries[i] = entry.clone()
+            replaced = true
+            break
+        }
+    }
+    if !replaced {
+        st.entries.push(entry.clone())
+    }
+    st.updated_at_s = now_s
+    st.total_registered += 1
+    OpOutcome {
+        ok: true,
+        status: "200 OK",
+        error_code: "",
+        detail: if replaced { "updated" } else { "registered" },
+        entry: .Some(entry),
+    }
+}
+
+pub fn filter_entries(
+    entries: Vec<CapEntry>,
+    q: str,
+    domain: str,
+    host: str,
+    healthy_only: bool,
+) -> Vec<CapEntry> {
+    let out: Vec<CapEntry> = []
+    let qt = q.trim()
+    let dt = domain.trim()
+    let ht = host.trim()
+    for e in entries {
+        if healthy_only && !e.healthy {
+            continue
+        }
+        if !dt.is_empty() && ascii_lower(dt) != "all" && !contains_ci(e.domain, dt) {
+            continue
+        }
+        if !ht.is_empty() && ascii_lower(ht) != "all" && ascii_lower(e.host_node) != ascii_lower(ht) {
+            continue
+        }
+        if !qt.is_empty() {
+            let matched = contains_ci(e.app_name, qt)
+                || contains_ci(e.title, qt)
+                || contains_ci(e.description, qt)
+                || contains_ci(e.ce_uri, qt)
+                || contains_ci(e.domain, qt)
+                || contains_ci(e.mcp_tool, qt)
+                || contains_ci(e.required_cap, qt)
+            if !matched {
+                continue
+            }
+        }
+        out.push(e.clone())
+    }
+    out
+}
+
+pub fn count_healthy(entries: Vec<CapEntry>) -> u64 {
+    let n: u64 = 0
+    for e in entries {
+        if e.healthy {
+            n += 1
+        }
+    }
+    n
+}
+
+// -----------------------------------------------------------------------------
+// JSON Builders (Manifest, Catalog, Capabilities, MCP Tools w/ JSON-Schema)
+// -----------------------------------------------------------------------------
+
+pub fn push_entry_json(mut out: std.bytes.Bytes, e: CapEntry) {
+    out.push_str("{\"app_name\":")
+    push_json_quoted(mut out, e.app_name)
+    out.push_str(",\"ce_uri\":")
+    push_json_quoted(mut out, e.ce_uri)
+    out.push_str(",\"fqdn\":")
+    push_json_quoted(mut out, e.fqdn)
+    out.push_str(",\"domain\":")
+    push_json_quoted(mut out, e.domain)
+    out.push_str(",\"title\":")
+    push_json_quoted(mut out, e.title)
+    out.push_str(",\"description\":")
+    push_json_quoted(mut out, e.description)
+    out.push_str(",\"host_node\":")
+    push_json_quoted(mut out, e.host_node)
+    out.push_str(",\"required_cap\":")
+    push_json_quoted(mut out, e.required_cap)
+    out.push_str(",\"healthy\":")
+    out.push_str(if e.healthy { "true" } else { "false" })
+    out.push_str(",\"rtt_ms\":")
+    push_rtt_ms(mut out, e.rtt_ms_x100)
+    out.push_str(",\"mcp_tool\":")
+    push_json_quoted(mut out, e.mcp_tool)
+    out.push_str(",\"cli_snippet\":")
+    push_json_quoted(mut out, e.cli_snippet)
+    out.push_str(",\"passkey_locks\":")
+    push_json_str_array(mut out, e.passkey_locks)
+    out.push_str(",\"aliases\":")
+    push_json_str_array(mut out, e.aliases)
+    out.push_str(",\"protocol\":")
+    push_json_quoted(mut out, e.protocol)
+    out.push_str(",\"updated_at\":")
+    out.push_u64(e.updated_at)
+    out.push_byte(125)
+}
+
+pub fn capability_manifest_json(host_node: str) -> str {
+    "{\"schema\":\"ce.capability.manifest@1\",\"ok\":true,\"cell\":\"$CELL_ID\",\"license\":\"$LICENSE_SPDX\",\"engine\":\"$ENGINE_TAG\",\"version\":\"$SERVER_VERSION\",\"protocol\":\"$PROTOCOL_TAG\",\"kind\":\"trana.content.provider@1\",\"provider_id\":\"cap:agent-directory\",\"ce_uri\":\"ce://agent-directory\",\"title\":\"CE-Net AI-Agent Capability & MCP Directory\",\"owner\":\"org:ce-net\",\"host_node\":\"$host_node\",\"catalog_path\":\"/api/trana/catalog\",\"capabilities_path\":\"/api/agents/capabilities\",\"mcp_tools_path\":\"/api/agents/mcp-tools\",\"health_path\":\"/api/health\",\"embed_supported\":true,\"languages\":[\"en\"],\"scope\":\"CE-SCOPE-20\",\"approve_uri\":\"ce://approve\",\"required_cap\":\"net.scale:app:agent-directory\",\"passkey_locks\":[\"Pay\",\"SignLegal\",\"PermanentDelete\",\"ExternalSend\"]}"
+}
+
+pub fn capabilities_json(
+    st: DirectoryStore,
+    host_node: str,
+    q: str,
+    domain: str,
+    host: str,
+    healthy_only: bool,
+) -> str {
+    let matched = filter_entries(st.entries, q, domain, host, healthy_only)
+    let healthy_all = count_healthy(st.entries)
+    let out = std.bytes.Bytes.with_capacity(512 + matched.len() * 420)
+    out.push_str("{\"ok\":true,\"protocol\":\"")
+    out.push_str(PROTOCOL_TAG)
+    out.push_str("\",\"cell\":\"")
+    out.push_str(CELL_ID)
+    out.push_str("\",\"ce_uri\":\"ce://agent-directory\",\"host_node\":")
+    push_json_quoted(mut out, host_node)
+    out.push_str(",\"updated_at_s\":")
+    out.push_u64(st.updated_at_s)
+    out.push_str(",\"mesh_nodes\":")
+    out.push_u64(st.mesh_nodes)
+    out.push_str(",\"total_count\":")
+    out.push_u64(st.entries.len())
+    out.push_str(",\"healthy_count\":")
+    out.push_u64(healthy_all)
+    out.push_str(",\"filtered_count\":")
+    out.push_u64(matched.len())
+    out.push_str(",\"passkey_locks\":[\"Pay\",\"SignLegal\",\"PermanentDelete\",\"ExternalSend\"],\"capabilities\":[")
+    for i in 0..matched.len() {
+        if i > 0 { out.push_byte(44) }
+        push_entry_json(mut out, matched[i])
+    }
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{\"ok\":false,\"error\":\"encode_error\"}" }
+}
+
+pub fn trana_catalog_json(st: DirectoryStore, host_node: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512 + st.entries.len() * 260)
+    out.push_str("{\"ok\":true,\"protocol\":\"")
+    out.push_str(PROTOCOL_TAG)
+    out.push_str("\",\"provider_id\":\"cap:agent-directory\",\"ce_uri\":\"ce://agent-directory\",\"kind\":\"agent-directory\",\"host_node\":")
+    push_json_quoted(mut out, host_node)
+    out.push_str(",\"item_count\":")
+    out.push_u64(st.entries.len())
+    out.push_str(",\"items\":[")
+    for i in 0..st.entries.len() {
+        let e = st.entries[i]
+        if i > 0 { out.push_byte(44) }
+        out.push_str("{\"id\":")
+        push_json_quoted(mut out, e.app_name)
+        out.push_str(",\"title\":")
+        push_json_quoted(mut out, e.title)
+        out.push_str(",\"summary\":")
+        push_json_quoted(mut out, e.description)
+        out.push_str(",\"ce_uri\":")
+        push_json_quoted(mut out, e.ce_uri)
+        out.push_str(",\"domain\":")
+        push_json_quoted(mut out, e.domain)
+        out.push_str(",\"host_node\":")
+        push_json_quoted(mut out, e.host_node)
+        out.push_str(",\"healthy\":")
+        out.push_str(if e.healthy { "true" } else { "false" })
+        out.push_byte(125)
+    }
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{\"ok\":false,\"error\":\"encode_error\"}" }
+}
+
+pub fn mcp_tools_count() -> u64 {
+    12
+}
+
+pub fn mcp_tools_json(host_node: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(6144)
+    out.push_str("{\"ok\":true,\"protocol\":\"")
+    out.push_str(PROTOCOL_TAG)
+    out.push_str("\",\"mcp_spec\":\"2025-03-26\",\"ce_uri\":\"ce://agent-directory\",\"mcp_gateway_uri\":\"ce://trana-mcp\",\"public_mcp_https\":\"https://ce-net.com/mcp\",\"host_node\":")
+    push_json_quoted(mut out, host_node)
+    out.push_str(",\"approve_uri\":\"ce://approve\",\"passkey_locks\":[\"Pay\",\"SignLegal\",\"PermanentDelete\",\"ExternalSend\"],\"count\":12,\"mcpServers\":{\"ce-net\":{\"uri\":\"ce://trana-mcp\",\"discovery\":\"ce://agent-directory/api/agents/mcp-tools\",\"transport\":\"ce-scale-pqc\",\"required_cap\":\"net.scale:app:trana-mcp\"}},\"tools\":[")
+    out.push_str("{\"name\":\"ce_discover_capabilities\",\"description\":\"Search and filter every live ce:// capability across the mesh by keyword, domain, host node, or health.\",\"ce_uri\":\"ce://agent-directory\",\"required_cap\":\"net.scale:directory:read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"},\"domain\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"healthy\":{\"type\":\"boolean\"}}}},")
+    out.push_str("{\"name\":\"ce_invoke_cell\",\"description\":\"Invoke a typed capability-gated CE-Net cell operation over the post-quantum mesh.\",\"ce_uri\":\"ce://capabilities\",\"required_cap\":\"ce.cell:invoke\",\"passkey_lock\":\"PolicyDependent\",\"read_only\":false,\"inputSchema\":{\"type\":\"object\",\"required\":[\"cell\",\"op\",\"payload\"],\"properties\":{\"cell\":{\"type\":\"string\"},\"op\":{\"type\":\"string\"},\"payload\":{\"type\":\"object\"},\"on\":{\"type\":\"string\"}}}},")
+    out.push_str("{\"name\":\"trana_directory\",\"description\":\"List live bots, agents, Foreman rooms, and Trana threads over CE-SCOPE-20.\",\"ce_uri\":\"ce://trana-mcp\",\"required_cap\":\"trana:chat.read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
+    out.push_str("{\"name\":\"trana_list_threads\",\"description\":\"List authorized internal Trana threads visible to the caller capability scope.\",\"ce_uri\":\"ce://trana-mcp\",\"required_cap\":\"trana:chat.read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"}}}},")
+    out.push_str("{\"name\":\"trana_read_thread\",\"description\":\"Read messages from an authorized Trana or A2A thread.\",\"ce_uri\":\"ce://trana-mcp\",\"required_cap\":\"trana:chat.read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"required\":[\"thread_id\"],\"properties\":{\"thread_id\":{\"type\":\"string\"}}}},")
+    out.push_str("{\"name\":\"trana_send_message\",\"description\":\"Post an idempotent message to an authorized internal Trana or bot thread. External sends are passkey-locked.\",\"ce_uri\":\"ce://trana-mcp\",\"required_cap\":\"trana:chat.post\",\"passkey_lock\":\"ExternalSend\",\"read_only\":false,\"inputSchema\":{\"type\":\"object\",\"required\":[\"thread_id\",\"text\"],\"properties\":{\"thread_id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}},")
+    out.push_str("{\"name\":\"trana_vote_list\",\"description\":\"List reasons-first cryptographic governance polls on trana.vote.\",\"ce_uri\":\"ce://trana\",\"required_cap\":\"trana:vote.read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
+    out.push_str("{\"name\":\"trana_vote_cast\",\"description\":\"Cast a capability-gated vote with written reasoning on a governance proposal. Fails closed without a valid grant.\",\"ce_uri\":\"ce://trana\",\"required_cap\":\"trana:vote.cast\",\"passkey_lock\":null,\"read_only\":false,\"inputSchema\":{\"type\":\"object\",\"required\":[\"proposal_id\",\"choice\",\"reason\"],\"properties\":{\"proposal_id\":{\"type\":\"string\"},\"choice\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}}}},")
+    out.push_str("{\"name\":\"ce_memory_recall\",\"description\":\"Recall verified mesh knowledge atoms and multi-hop graph edges from the 4-node CRDT memory graph.\",\"ce_uri\":\"ce://memory\",\"required_cap\":\"memory:read\",\"passkey_lock\":null,\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\"},\"hops\":{\"type\":\"integer\"}}}},")
+    out.push_str("{\"name\":\"ce_memory_remember\",\"description\":\"Persist a sanitized durable fact into shared mesh memory (secret-family scanner fails closed).\",\"ce_uri\":\"ce://memory\",\"required_cap\":\"memory:write\",\"passkey_lock\":null,\"read_only\":false,\"inputSchema\":{\"type\":\"object\",\"required\":[\"fact\",\"title\",\"entity\"],\"properties\":{\"fact\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"entity\":{\"type\":\"string\"},\"tier\":{\"type\":\"string\"}}}},")
+    out.push_str("{\"name\":\"ce_island_publish\",\"description\":\"Publish a compact non-sensitive status pill with expiry TTL to the native macOS Dynamic Island.\",\"ce_uri\":\"ce://island\",\"required_cap\":\"net.scale:island:publish\",\"passkey_lock\":null,\"read_only\":false,\"inputSchema\":{\"type\":\"object\",\"required\":[\"app_uri\",\"title\"],\"properties\":{\"app_uri\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"subtitle\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"ttl_s\":{\"type\":\"integer\"}}}},")
+    out.push_str("{\"name\":\"ce_market_catalog\",\"description\":\"Query capability-gated open-source and internal bundles in ce://market. Payouts require Pay passkey lock.\",\"ce_uri\":\"ce://market\",\"required_cap\":\"market:read\",\"passkey_lock\":\"Pay\",\"read_only\":true,\"inputSchema\":{\"type\":\"object\",\"properties\":{\"visibility\":{\"type\":\"string\"},\"org\":{\"type\":\"string\"}}}}")
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{\"ok\":false,\"error\":\"encode_error\"}" }
+}
+
+pub fn health_json(st: DirectoryStore, host_node: str, now_s: u64) -> str {
+    let healthy = count_healthy(st.entries)
+    "{\"ok\":true,\"service\":\"$SERVICE_NAME\",\"cell\":\"$CELL_ID\",\"license\":\"$LICENSE_SPDX\",\"protocol\":\"$PROTOCOL_TAG\",\"engine\":\"$ENGINE_TAG\",\"version\":\"$SERVER_VERSION\",\"workers\":$WORKER_COUNT,\"host_node\":\"$host_node\",\"ce_uri\":\"ce://agent-directory\",\"now_s\":$now_s,\"total_capabilities\":${st.entries.len()},\"healthy_capabilities\":$healthy,\"mcp_tools_count\":${mcp_tools_count()},\"mesh_nodes\":${st.mesh_nodes},\"total_queries\":${st.total_queries},\"total_registered\":${st.total_registered},\"total_denied\":${st.total_denied},\"approve_uri\":\"ce://approve\",\"passkey_locks\":[\"Pay\",\"SignLegal\",\"PermanentDelete\",\"ExternalSend\"]}"
+}
+
+// -----------------------------------------------------------------------------
+// Persistence (catalog.json)
+// -----------------------------------------------------------------------------
+
+pub fn save_catalog_to_disk(catalog_file: str, st: DirectoryStore, now_s: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if catalog_file.trim().is_empty() {
+        return
+    }
+    let dir = std.path.parent(catalog_file) catch { NotFound { .. } => return }
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("ce-agent-directory-blood: failed to create dir '$dir'")
+            return
+        },
+    }
+    let snap = PersistedCatalog {
+        schema: "ce.agent_directory.catalog@1",
+        protocol: PROTOCOL_TAG,
+        updated_at_s: now_s,
+        mesh_nodes: st.mesh_nodes,
+        entries: st.entries.clone(),
+        revoked_grants: st.revoked_grants.clone(),
+    }
+    let encoded = std.json.encode(snap)
+    std.sys.Fs.write(catalog_file, std.bytes.of_str(encoded)) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("ce-agent-directory-blood: failed to write '$catalog_file'"),
+    }
+}
+
+pub fn load_catalog_from_disk(catalog_file: str, host_node: str, now_s: u64) -> DirectoryStore needs { std.sys.Fs } {
+    let st = empty_store(now_s)
+    if !catalog_file.trim().is_empty() {
+        let exists = std.sys.Fs.exists(catalog_file) catch { std.sys.IoError { .. } => false }
+        if exists {
+            let raw = std.sys.Fs.read_text(catalog_file) catch {
+                std.sys.IoError { .. } => "",
+                std.Malformed { .. } => "",
+            }
+            if !raw.is_empty() {
+                let parsed: PersistedCatalog = std.json.decode(raw) catch {
+                    std.json.Bad { .. } => {
+                        ensure_self_entry(mut st, host_node, now_s)
+                        return st
+                    },
+                }
+                for e in parsed.entries {
+                    if is_valid_ce_uri(e.ce_uri) && !contains_secret_family(e.description) && !contains_secret_family(e.title) {
+                        st.entries.push(e.clone())
+                    }
+                }
+                st.revoked_grants = parsed.revoked_grants
+                st.updated_at_s = if parsed.updated_at_s > 0 { parsed.updated_at_s } else { now_s }
+                st.mesh_nodes = if parsed.mesh_nodes > 0 { parsed.mesh_nodes } else { 4 }
+            }
+        }
+    }
+    ensure_self_entry(mut st, host_node, now_s)
+    st
+}

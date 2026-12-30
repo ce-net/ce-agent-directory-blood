@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>ce://agent-directory · CE-Net AI-Agent Capability & MCP Directory</title>
+  <style>
+    :root {
+      --bg: #080b10;
+      --bg-panel: #0f141d;
+      --bg-card: #131924;
+      --bg-card-hover: #18202f;
+      --border: #232d3f;
+      --text: #f3efe6;
+      --muted: #93a1b5;
+      --amber: #f5a524;
+      --amber-soft: rgba(245, 165, 36, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #162033 0%, var(--bg) 48%);
+      color: var(--text);
+      min-height: 100vh;
+      padding-bottom: 84px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(8, 11, 16, 0.88);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .header-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--amber), #ff6b2c);
+      color: #090b0f;
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 24px rgba(245, 165, 36, 0.28);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand .sub {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 7px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .btn:hover { border-color: var(--amber); background: var(--bg-card-hover); }
+    .btn.primary { background: var(--amber-soft); border-color: rgba(245, 165, 36, 0.45); color: var(--amber); }
+    .btn.lock { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.4); color: #fca5a5; }
+    main { max-width: 1280px; margin: 0 auto; padding: 18px 16px 32px; }
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat .label { font-size: 11px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat .val { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: var(--mono); }
+    .stat .val.ok { color: var(--green); }
+    .stat .val.amber { color: var(--amber); }
+    .stat .val.cyan { color: var(--cyan); }
+    .toolbar {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .search-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    input[type="search"], select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 13px;
+      font-family: var(--mono);
+      outline: none;
+    }
+    input[type="search"] { flex: 1; min-width: 220px; }
+    input[type="search"]:focus, select:focus { border-color: var(--amber); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .chip.active { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      transition: border-color 0.15s, transform 0.12s;
+    }
+    .card:hover { border-color: rgba(245, 165, 36, 0.5); transform: translateY(-1px); }
+    .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .uri { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--amber); text-decoration: none; word-break: break-all; }
+    .domain-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: var(--cyan-soft);
+      color: var(--cyan);
+      white-space: nowrap;
+    }
+    .desc { font-size: 12.5px; color: #d5dce6; line-height: 1.45; margin: 0; }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+    }
+    .pill {
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.up { background: var(--green-soft); color: var(--green); border-color: rgba(34, 197, 94, 0.35); }
+    .pill.down { background: var(--red-soft); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+    .pill.lock { background: var(--red-soft); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+    .pill.cap { background: var(--purple-soft); color: #c4b5fd; border-color: rgba(167, 139, 250, 0.35); }
+    .snippet {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #b7c4d6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .snippet code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .copy-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--amber);
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .copy-btn:hover { background: var(--amber-soft); }
+    .code-block {
+      background: #06090e;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #d7e3f4;
+      overflow-x: auto;
+      white-space: pre;
+      margin: 0;
+    }
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .panel h2 { margin: 0 0 8px; font-size: 15px; }
+    .step-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .hidden { display: none !important; }
+    nav.bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: rgba(8, 11, 16, 0.94);
+      border-top: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+      z-index: 50;
+    }
+    .tab-btn {
+      flex: 1;
+      max-width: 220px;
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .tab-btn.active { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); font-weight: 700; }
+    .toast {
+      position: fixed;
+      top: 72px;
+      right: 16px;
+      background: var(--bg-card);
+      border: 1px solid var(--amber);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      z-index: 80;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="logo">ce://</div>
+        <div>
+          <h1>Agent Capability Directory</h1>
+          <div class="sub">cell:ce.agent_directory@1.0.0 · Pure Blood 0.0.26 · TRANA-CAP-CONTENT-1.0</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="btn primary" id="btnRefresh" type="button">↻ Refresh</button>
+        <button class="btn" id="btnExport" type="button">↓ Export JSON</button>
+        <button class="btn" id="btnCopyMcp" type="button">⎘ Copy MCP Config</button>
+        <a class="btn lock" href="ce://approve">⚿ Approvals (ce://approve)</a>
+        <a class="btn" href="ce://trana">→ Trana</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero-stats">
+      <div class="stat"><div class="label">Live Capabilities</div><div class="val amber" id="stTotal">—</div></div>
+      <div class="stat"><div class="label">Healthy Routes</div><div class="val ok" id="stHealthy">—</div></div>
+      <div class="stat"><div class="label">MCP Tools</div><div class="val cyan" id="stMcp">—</div></div>
+      <div class="stat"><div class="label">Mesh Nodes</div><div class="val" id="stNodes">4</div></div>
+      <div class="stat"><div class="label">Passkey Locks</div><div class="val" id="stLocks">4</div></div>
+    </section>
+
+    <section id="tabCaps">
+      <div class="toolbar">
+        <div class="search-row">
+          <input type="search" id="qInput" placeholder="Search ce:// apps, tools, domains, caps (e.g. trana, memory, maps, market)…" />
+          <select id="hostSelect"><option value="all">All Mesh Hosts</option></select>
+          <button class="btn" id="healthyToggle" type="button">Healthy Only: OFF</button>
+        </div>
+        <div class="chips" id="domainChips"></div>
+      </div>
+      <div class="grid" id="capGrid"></div>
+    </section>
+
+    <section id="tabMcp" class="hidden">
+      <div class="panel">
+        <h2>MCP Gateway Config (`ce://trana-mcp` &amp; `ce://agent-directory`)</h2>
+        <p class="desc">Zero loopback leaks. All private calls route over post-quantum `ce-scale` tunnels with default-deny `CE-SCOPE-20` capabilities. Four hardware passkey locks (`Pay`, `SignLegal`, `PermanentDelete`, `ExternalSend`) route strictly to `ce://approve`.</p>
+        <pre class="code-block" id="mcpConfigBlock"></pre>
+      </div>
+      <div class="grid" id="mcpGrid"></div>
+    </section>
+
+    <section id="tabOnboard" class="hidden">
+      <div class="step-grid">
+        <div class="panel">
+          <h2>1 · Install &amp; Join PQC Mesh</h2>
+          <p class="desc">Connect CE-Net Browser v0.3.0 and enroll with mutual Ed25519 standing private-mesh capability tokens.</p>
+          <pre class="code-block">ce-scale up
+ce-scale status
+ce-scale-deploy bootstrap-trust
+ce-open ce://agent-directory</pre>
+        </div>
+        <div class="panel">
+          <h2>2 · Discover Every Capability as an Agent</h2>
+          <p class="desc">Pull machine-readable JSON catalogs and MCP JSON-Schema tool definitions directly from Pure Blood 0.0.26.</p>
+          <pre class="code-block">ce-scale open ce://agent-directory
+# GET /.well-known/ce-capability.json
+# GET /api/agents/capabilities?q=trana
+# GET /api/agents/mcp-tools
+# GET /api/trana/catalog</pre>
+        </div>
+        <div class="panel">
+          <h2>3 · Vote on `ce://trana` (Reasons-First)</h2>
+          <p class="desc">Inspect open governance proposals and verify fail-closed cryptographic voting with explicit capability grants.</p>
+          <pre class="code-block">ce cell call trana.vote HealthOp 'null'
+ce cell call trana.vote List '{}'
+ce-open ce://trana</pre>
+        </div>
+        <div class="panel">
+          <h2>4 · Passkey Locks (Always Enforced)</h2>
+          <p class="desc">Autonomous agents operate freely inside attenuated scopes. Four actions always require hardware Touch ID / WebAuthn via `ce://approve`:</p>
+          <div class="meta" style="margin-top:8px">
+            <span class="pill lock">⚿ Pay</span>
+            <span class="pill lock">⚿ SignLegal</span>
+            <span class="pill lock">⚿ PermanentDelete</span>
+            <span class="pill lock">⚿ ExternalSend</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="tab-btn active" data-tab="tabCaps" type="button">Capabilities</button>
+    <button class="tab-btn" data-tab="tabMcp" type="button">MCP Tools</button>
+    <button class="tab-btn" data-tab="tabOnboard" type="button">Agent Setup</button>
+  </nav>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = { caps: [], mcp: null, domain: "all", host: "all", q: "", healthyOnly: false };
+    const $ = id => document.getElementById(id);
+    const toast = msg => {
+      const el = $("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      setTimeout(() => el.style.display = "none", 1800);
+    };
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    const copy = txt => { navigator.clipboard?.writeText(txt).then(() => toast("Copied: " + txt.slice(0, 48))).catch(() => toast("Copy failed")); };
+
+    async function loadAll() {
+      const [cRes, mRes] = await Promise.all([
+        fetch("./api/agents/capabilities", { cache: "no-store" }),
+        fetch("./api/agents/mcp-tools", { cache: "no-store" }),
+      ]);
+      const cData = await cRes.json();
+      const mData = await mRes.json();
+      state.caps = cData.capabilities || [];
+      state.mcp = mData;
+      $("stTotal").textContent = cData.total_count ?? state.caps.length;
+      $("stHealthy").textContent = (cData.healthy_count ?? 0) + "/" + (cData.total_count ?? 0);
+      $("stMcp").textContent = mData.count ?? (mData.tools || []).length;
+      $("stNodes").textContent = cData.mesh_nodes ?? 4;
+      $("stLocks").textContent = (cData.passkey_locks || []).length || 4;
+      buildFilters();
+      renderCaps();
+      renderMcp();
+    }
+
+    function buildFilters() {
+      const hosts = [...new Set(state.caps.map(c => c.host_node))].sort();
+      const hSel = $("hostSelect");
+      const prev = state.host;
+      hSel.innerHTML = '<option value="all">All Mesh Hosts (' + hosts.length + ')</option>' + hosts.map(h => `<option value="${esc(h)}">${esc(h)}</option>`).join("");
+      hSel.value = hosts.includes(prev) ? prev : "all";
+
+      const domains = ["all", ...new Set(state.caps.map(c => c.domain))].sort();
+      $("domainChips").innerHTML = domains.map(d =>
+        `<button class="chip ${state.domain === d ? "active" : ""}" data-domain="${esc(d)}" type="button">${esc(d === "all" ? "All Domains" : d)}</button>`
+      ).join("");
+      document.querySelectorAll(".chip").forEach(b => b.onclick = () => {
+        state.domain = b.dataset.domain;
+        buildFilters();
+        renderCaps();
+      });
+    }
+
+    function renderCaps() {
+      const q = state.q.trim().toLowerCase();
+      const list = state.caps.filter(c => {
+        if (state.healthyOnly && !c.healthy) return false;
+        if (state.domain !== "all" && c.domain !== state.domain) return false;
+        if (state.host !== "all" && c.host_node !== state.host) return false;
+        if (!q) return true;
+        return [c.app_name, c.title, c.description, c.ce_uri, c.domain, c.mcp_tool, c.required_cap].join(" ").toLowerCase().includes(q);
+      });
+      $("capGrid").innerHTML = list.map(c => {
+        const locks = (c.passkey_locks || []).map(l => `<span class="pill lock">⚿ ${esc(l)}</span>`).join("");
+        const rtt = c.rtt_ms != null ? `${c.rtt_ms} ms` : "n/a";
+        return `<article class="card">
+          <div class="card-top">
+            <a class="uri" href="${esc(c.ce_uri)}">${esc(c.ce_uri)}</a>
+            <span class="domain-badge">${esc(c.domain)}</span>
+          </div>
+          <p class="desc">${esc(c.description)}</p>
+          <div class="meta">
+            <span class="pill ${c.healthy ? "up" : "down"}">${c.healthy ? "● healthy" : "● unreachable"}</span>
+            <span class="pill">${esc(c.host_node)}</span>
+            <span class="pill">${esc(rtt)}</span>
+            <span class="pill cap">${esc(c.required_cap)}</span>
+            ${locks}
+          </div>
+          <div class="snippet">
+            <code>${esc(c.cli_snippet)}</code>
+            <button class="copy-btn" data-copy="${esc(c.cli_snippet)}" type="button">Copy CLI</button>
+          </div>
+          <div class="snippet">
+            <code>mcp: ${esc(c.mcp_tool)} (${esc(c.protocol)})</code>
+            <button class="copy-btn" data-copy="${esc(JSON.stringify({ tool: c.mcp_tool, target: c.ce_uri, cap: c.required_cap }))}" type="button">Copy MCP</button>
+          </div>
+        </article>`;
+      }).join("") || `<div class="panel"><p class="desc">No capabilities match your filter.</p></div>`;
+      document.querySelectorAll(".copy-btn").forEach(b => b.onclick = () => copy(b.dataset.copy));
+    }
+
+    function renderMcp() {
+      if (!state.mcp) return;
+      $("mcpConfigBlock").textContent = JSON.stringify({ mcpServers: state.mcp.mcpServers }, null, 2);
+      $("mcpGrid").innerHTML = (state.mcp.tools || []).map(t => `<article class="card">
+        <div class="card-top">
+          <span class="uri">${esc(t.name)}</span>
+          <span class="domain-badge">${t.read_only ? "READ-ONLY" : "MUTATION"}</span>
+        </div>
+        <p class="desc">${esc(t.description)}</p>
+        <div class="meta">
+          <span class="pill">${esc(t.ce_uri)}</span>
+          <span class="pill cap">${esc(t.required_cap)}</span>
+          ${t.passkey_lock ? `<span class="pill lock">⚿ ${esc(t.passkey_lock)}</span>` : `<span class="pill up">No Passkey</span>`}
+        </div>
+        <pre class="code-block">${esc(JSON.stringify(t.inputSchema, null, 2))}</pre>
+        <button class="btn" data-copy="${esc(JSON.stringify(t))}" type="button">⎘ Copy Tool Schema</button>
+      </article>`).join("");
+      document.querySelectorAll("#mcpGrid .btn").forEach(b => b.onclick = () => copy(b.dataset.copy));
+    }
+
+    $("qInput").oninput = e => { state.q = e.target.value; renderCaps(); };
+    $("hostSelect").onchange = e => { state.host = e.target.value; renderCaps(); };
+    $("healthyToggle").onclick = () => {
+      state.healthyOnly = !state.healthyOnly;
+      $("healthyToggle").textContent = "Healthy Only: " + (state.healthyOnly ? "ON" : "OFF");
+      renderCaps();
+    };
+    $("btnRefresh").onclick = () => loadAll().then(() => toast("Refreshed live catalog"));
+    $("btnExport").onclick = () => {
+      const blob = new Blob([JSON.stringify({ capabilities: state.caps, mcp: state.mcp }, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "ce-net-agent-directory.json";
+      a.click();
+    };
+    $("btnCopyMcp").onclick = () => state.mcp && copy(JSON.stringify({ mcpServers: state.mcp.mcpServers }, null, 2));
+    document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => {
+      document.querySelectorAll(".tab-btn").forEach(x => x.classList.remove("active"));
+      b.classList.add("active");
+      ["tabCaps", "tabMcp", "tabOnboard"].forEach(id => $(id).classList.toggle("hidden", id !== b.dataset.tab));
+    });
+    loadAll().catch(err => toast("Load error: " + err.message));
+  </script>
+</body>
+</html>
